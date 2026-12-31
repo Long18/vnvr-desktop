@@ -3,6 +3,7 @@ package hikvision_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/vnvr-app/vnvr-desktop/core/internal/drivers"
@@ -193,6 +195,39 @@ func TestNVRKeepsIPChannelsWhenVideoInputsFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(chans) != 4 || chans[0].Name != "Front Gate" {
+		t.Fatalf("got %+v", chans)
+	}
+}
+
+func TestNVRSlotsWithoutStreamAreNotCameras(t *testing.T) {
+	var slots strings.Builder
+	for i := 1; i <= 16; i++ {
+		fmt.Fprintf(&slots, "<VideoInputChannel><id>%d</id><videoInputEnabled>true</videoInputEnabled></VideoInputChannel>", i)
+	}
+	files := nvrFiles(t)
+	files["/ISAPI/System/Video/inputs/channels"] = authtest.Reply{ContentType: "application/xml",
+		Body: []byte("<VideoInputChannelList>" + slots.String() + "</VideoInputChannelList>")}
+	tg := serve(t, &authtest.Handler{User: user, Pass: pass, Next: files})
+	chans, err := hikvision.Driver{}.Channels(context.Background(), tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chans) != 4 || chans[0].Name != "Front Gate" || chans[3].Index != 4 {
+		t.Fatalf("got %+v", chans)
+	}
+}
+
+func TestRecorderWithoutCamerasListsNone(t *testing.T) {
+	files := authtest.Files{
+		"/ISAPI/System/deviceInfo":               fx(t, "nvr_deviceInfo.xml"),
+		"/ISAPI/ContentMgmt/InputProxy/channels": fx(t, "dvr_inputproxy_channels.xml"),
+	}
+	tg := serve(t, &authtest.Handler{User: user, Pass: pass, Next: files})
+	chans, err := hikvision.Driver{}.Channels(context.Background(), tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chans) != 0 {
 		t.Fatalf("got %+v", chans)
 	}
 }

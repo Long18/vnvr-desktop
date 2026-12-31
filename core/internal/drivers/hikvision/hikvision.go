@@ -115,6 +115,7 @@ func channels(ctx context.Context, c *http.Client, t drivers.Target) ([]model.Ch
 	// IP channels. A Turbo HD DVR answers this with an empty list, not an error.
 	var proxies proxyChannelList
 	err := getXML(ctx, c, t, "/ISAPI/ContentMgmt/InputProxy/channels", &proxies)
+	recorder := err == nil
 	switch {
 	case err == nil:
 		for _, p := range proxies.Channels {
@@ -146,6 +147,8 @@ func channels(ctx context.Context, c *http.Client, t drivers.Target) ([]model.Ch
 
 	// Local inputs: a camera, or the analog/TVI ports of a DVR. Hybrid
 	// recorders number these with the same ids as the IP channels.
+	hasIP := len(byIdx) > 0
+	unproven := map[int]bool{} // inputs beside IP channels, until a stream shows they are real
 	var vi videoInputList
 	err = getXML(ctx, c, t, "/ISAPI/System/Video/inputs/channels", &vi)
 	if err != nil && !errors.Is(err, drivers.ErrUnsupported) && len(byIdx) == 0 {
@@ -158,6 +161,9 @@ func channels(ctx context.Context, c *http.Client, t drivers.Target) ([]model.Ch
 			}
 			online := (in.Enabled == "" || isTrue(in.Enabled)) && !noVideo(in.ResDesc)
 			byIdx[in.ID] = &model.Channel{Index: in.ID, Name: strings.TrimSpace(in.Name), Online: online}
+			if hasIP {
+				unproven[in.ID] = true
+			}
 		}
 	}
 	listed := len(byIdx) > 0 // a channel list was read; otherwise streams may name the channels
@@ -170,6 +176,7 @@ func channels(ctx context.Context, c *http.Client, t drivers.Target) ([]model.Ch
 	}
 	for _, s := range sc.Channels {
 		idx, kind := s.ID/100, s.ID%100
+		delete(unproven, idx)
 		ch := byIdx[idx]
 		if ch == nil {
 			if listed || idx < 1 || idx > maxChannel {
@@ -191,7 +198,12 @@ func channels(ctx context.Context, c *http.Client, t drivers.Target) ([]model.Ch
 		}
 	}
 
-	if len(byIdx) == 0 && !listed {
+	// A recorder may list all its slots as inputs: one without a stream is empty.
+	for idx := range unproven {
+		delete(byIdx, idx)
+	}
+
+	if len(byIdx) == 0 && !recorder {
 		// Nothing listed at all: a camera with a minimal ISAPI. Assume one channel.
 		byIdx[1] = &model.Channel{Index: 1, Online: true}
 	}
